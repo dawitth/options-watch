@@ -1,0 +1,5 @@
+out/
+state/
+telegram.env
+__pycache__/
+*.pyc
