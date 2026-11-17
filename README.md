@@ -10,12 +10,16 @@ no signup, no API key.
 
 ## Cards per run
 
-1. **Unusual option contracts** — the closest analogue to Barchart's own table:
-   every contract with `volume >= open interest`, ranked by volume, showing symbol,
-   Call/Put, expiry, strike, volume, open interest, **Vol/OI**, last price and
-   **premium** (last × volume × 100).
-2. **Unusual PUT activity** — top 10 symbols by total put volume.
-3. **Unusual CALL activity** — top 10 symbols by total call volume.
+Two cards, and **one line per ticker** — a ticker never repeats inside a card:
+
+1. **Unusual PUTs by ticker** — ranked by put volume. Each row shows the biggest put
+   contract (strike + expiry), its volume, open interest, **Vol/OI**, **# times**
+   (how many unusual put contracts that ticker fired today), average strike across
+   those contracts, and total premium.
+2. **Unusual CALLs by ticker** — the same, ranked by call volume.
+
+"Unusual" = contract volume ≥ open interest (`min_vol_oi`), which is the standard
+screen behind Barchart's table.
 
 ## What each row shows
 
@@ -52,8 +56,8 @@ python3 options_watch.py --symbols 20         # smaller universe (faster, less b
 ```
 
 Telegram token: `./telegram.env`, else `~/.openclaw/secrets/telegram-options.env`,
-else falls back to the items bot token. The options stream uses its own bot
-(`@St09_bot`) so it stays separate from the classifieds feed.
+There is **no fallback to the items bot** — the options stream uses its own bot
+(`@St09_bot`) so classifieds and stock cards can never mix.
 
 ## Notes
 

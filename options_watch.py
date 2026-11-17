@@ -259,6 +259,7 @@ td.put{color:#f87171;font-weight:700}
 td.call{color:#4ade80;font-weight:700}
 .rank{color:#5f7387;font-weight:700;width:26px}
 .pcr{color:#93c5fd}
+.cnt{color:#fbbf24;font-weight:800}
 .foot{margin-top:12px;font-size:12px;color:#5f7387}
 """
 
@@ -303,36 +304,69 @@ def build_card(rows: list[Stats], side: str, cfg_filename: str, stamp: str) -> s
 </div></body></html>"""
 
 
-def build_contract_card(rows: list[dict], stamp: str) -> str:
+def group_by_symbol(contracts: list[dict], side: str) -> list[dict]:
+    """One row per ticker: its biggest contract plus how many contracted fired today."""
+    by_sym: dict[str, list[dict]] = {}
+    for ct in contracts:
+        if ct["side"] != side:
+            continue
+        by_sym.setdefault(ct["symbol"], []).append(ct)
+    rows = []
+    for sym, group in by_sym.items():
+        group.sort(key=lambda x: x["volume"], reverse=True)
+        top = group[0]
+        strikes = [g["strike"] for g in group]
+        rows.append({
+            "symbol": sym,
+            "strike": top["strike"],
+            "expiry": top["expiry"],
+            "volume": top["volume"],
+            "oi": top["oi"],
+            "ratio": top["ratio"],
+            "last": top["last"],
+            "premium": sum(g["premium"] for g in group),
+            "count": len(group),
+            "total_volume": sum(g["volume"] for g in group),
+            "avg_strike": sum(strikes) / len(strikes),
+            "iv": top["iv"],
+            "delta": top["delta"],
+        })
+    rows.sort(key=lambda r: r["total_volume"], reverse=True)
+    return rows
+
+
+def build_grouped_card(rows: list[dict], side: str, stamp: str) -> str:
+    is_put = side == "Put"
+    title = "Unusual PUTs by ticker" if is_put else "Unusual CALLs by ticker"
+    colour = "put" if is_put else "call"
     body = []
-    for i, ct in enumerate(rows, 1):
-        ratio = "∞" if ct["ratio"] == float("inf") else f"{ct['ratio']:.1f}"
-        side_cls = "put" if ct["side"] == "Put" else "call"
+    for i, r in enumerate(rows, 1):
+        ratio = "∞" if r["ratio"] == float("inf") else f"{r['ratio']:.1f}"
         body.append(
             f'<tr><td class="rank l">{i}</td>'
-            f'<td class="sym l">{ct["symbol"]}</td>'
-            f'<td class="{side_cls}">{ct["side"]}</td>'
-            f'<td>{ct["expiry"]:%b %d}</td>'
-            f'<td>{ct["strike"]:g}</td>'
-            f'<td class="{side_cls}">{ct["volume"]:,}</td>'
-            f'<td>{ct["oi"]:,}</td>'
+            f'<td class="sym l">{r["symbol"]}</td>'
+            f'<td>{r["strike"]:g}</td>'
+            f'<td>{r["expiry"]:%m/%d}</td>'
+            f'<td class="{colour}">{r["volume"]:,}</td>'
+            f'<td>{r["oi"]:,}</td>'
             f'<td class="pcr">{ratio}</td>'
-            f'<td>${ct["last"]:,.2f}</td>'
-            f'<td>{money(ct["premium"])}</td></tr>'
+            f'<td class="cnt">{r["count"]}</td>'
+            f'<td>{r["avg_strike"]:g}</td>'
+            f'<td>{money(r["premium"])}</td></tr>'
         )
     if not body:
-        body.append('<tr><td colspan="10" style="text-align:center;color:#8ba0b6;padding:30px">No unusual contracts this run</td></tr>')
+        body.append('<tr><td colspan="10" style="text-align:center;color:#8ba0b6;padding:30px">No unusual flow this run</td></tr>')
     return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{CARD_CSS}</style></head>
 <body><div class="wrap">
 <div class="head"><div>
-  <div class="title">Unusual option contracts</div>
-  <div class="sub">top {len(rows)} · volume ≥ open interest · ranked by volume</div>
+  <div class="title">{title}</div>
+  <div class="sub">one line per ticker · biggest strike shown · count = unusual contracts today</div>
 </div><div class="stamp">{stamp}</div></div>
 <table><thead><tr>
-  <th class="l">#</th><th class="l">Symbol</th><th>Type</th><th>Exp</th><th>Strike</th>
-  <th>Volume</th><th>Open int</th><th>Vol/OI</th><th>Last</th><th>Premium</th>
+  <th class="l">#</th><th class="l">Symbol</th><th>Strike</th><th>Exp</th>
+  <th>{side} vol</th><th>Open int</th><th>Vol/OI</th><th># times</th><th>Avg strike</th><th>Premium</th>
 </tr></thead><tbody>{''.join(body)}</tbody></table>
-<div class="foot">CBOE delayed quotes · premium = last × volume × 100 · vol/OI = volume ÷ open interest</div>
+<div class="foot">CBOE delayed quotes · unusual = volume ≥ open interest · premium = Σ last × volume × 100</div>
 </div></body></html>"""
 
 
@@ -429,60 +463,36 @@ def main() -> int:
         return 1
     print(f"collected {len(stats)} symbols with option flow")
 
-    put_rows = sorted(stats, key=lambda s: s.put_volume, reverse=True)[: cfg["top"]]
-    call_rows = sorted(stats, key=lambda s: s.call_volume, reverse=True)[: cfg["top"]]
     stamp = datetime.now(ET).strftime("%a %b %d · %H:%M ET")
 
     out = Path(cfg["out"])
     out.mkdir(parents=True, exist_ok=True)
-    token = load_token(HERE / "telegram.env", "~/.openclaw/secrets/telegram-options.env",
-                       "~/.openclaw/secrets/telegram-items.env")
+    token = load_token(HERE / "telegram.env", "~/.openclaw/secrets/telegram-options.env")
     chat_id = cfg["telegram_chat_id"]
 
     all_contracts = [ct for st in stats for ct in st.contracts]
-    all_contracts.sort(key=lambda ct: (ct["volume"], ct["premium"]), reverse=True)
-    contract_rows = all_contracts[: cfg["contracts"]]
 
     results = []
-    # contract card first: closest to Barchart's own unusual-activity table
-    html_path = out / "options-contracts.html"
-    png_path = out / "options-contracts.png"
-    html_path.write_text(build_contract_card(contract_rows, stamp), encoding="utf-8")
-    shot = screenshot(cfg["chrome_bin"], html_path, png_path, cfg["card_width"], card_height(len(contract_rows)))
-    if not args.keep_html:
-        html_path.unlink(missing_ok=True)
-    caption = f"UNUSUAL CONTRACTS · top {len(contract_rows)} · vol ≥ OI · {clock}"
-    print("CONTRACTS: " + ", ".join(f"{c['symbol']}{c['side'][0]}{c['strike']:g}({c['volume']:,})" for c in contract_rows[:6]))
-    if not args.dry_run and token and chat_id:
-        sent = send_photo(token, chat_id, png_path, caption) if shot else False
-        lines = [caption]
-        for i, ct in enumerate(contract_rows, 1):
-            ratio = "inf" if ct["ratio"] == float("inf") else f"{ct['ratio']:.1f}"
-            lines.append(
-                f"{i}. {ct['symbol']} {ct['side']} {ct['expiry']:%b %d} {ct['strike']:g} — "
-                f"vol {ct['volume']:,} · OI {ct['oi']:,} · {ratio}x · last ${ct['last']:.2f} · prem {money(ct['premium'])}"
-            )
-        results.append(send_text(token, chat_id, "\n".join(lines)) and sent)
-
-    for side, rows in (("put", put_rows), ("call", call_rows)):
-        html_path = out / f"options-{side}.html"
-        png_path = out / f"options-{side}.png"
-        html_path.write_text(build_card(rows, side, "options watch", stamp), encoding="utf-8")
+    for side, rows in (("Put", group_by_symbol(all_contracts, "Put")), ("Call", group_by_symbol(all_contracts, "Call"))):
+        rows = rows[: cfg["top"]]
+        slug = side.lower()
+        html_path = out / f"options-{slug}.html"
+        png_path = out / f"options-{slug}.png"
+        html_path.write_text(build_grouped_card(rows, side, stamp), encoding="utf-8")
         shot = screenshot(cfg["chrome_bin"], html_path, png_path, cfg["card_width"], card_height(len(rows)))
         if not args.keep_html:
             html_path.unlink(missing_ok=True)
-        caption = ("PUTS" if side == "put" else "CALLS") + f" · top {len(rows)} · {clock}"
-        print(f"{side.upper()}: " + ", ".join(f"{r.symbol}({r.put_volume if side=='put' else r.call_volume:,})" for r in rows[:6]))
+        caption = f"{side.upper()}S · top {len(rows)} tickers · {clock}"
+        print(f"{side.upper()}: " + ", ".join(f"{r['symbol']}({r['volume']:,}×{r['count']})" for r in rows[:6]))
         if args.dry_run or not token or not chat_id:
             continue
         sent = send_photo(token, chat_id, png_path, caption) if shot else False
         lines = [caption]
-        for i, st in enumerate(rows, 1):
-            pcr = "∞" if st.pc_ratio == float("inf") else f"{st.pc_ratio:.2f}"
-            avg = st.avg_put_premium() if side == "put" else st.avg_call_premium()
+        for i, r in enumerate(rows, 1):
+            ratio = "inf" if r["ratio"] == float("inf") else f"{r['ratio']:.1f}"
             lines.append(
-                f"{i}. {st.symbol} — put {st.put_volume:,} · call {st.call_volume:,} · P/C {pcr} "
-                f"· avg {money(avg)} · exp {st.nearest_expiry()}"
+                f"{i}. {r['symbol']} {r['strike']:g}{side[0]} {r['expiry']:%m/%d} — "
+                f"vol {r['volume']:,} · OI {r['oi']:,} · {ratio}x · {r['count']} contracts · prem {money(r['premium'])}"
             )
         results.append(send_text(token, chat_id, "\n".join(lines)) and sent)
     if results:
