@@ -360,13 +360,13 @@ def build_grouped_card(rows: list[dict], side: str, stamp: str) -> str:
 <body><div class="wrap">
 <div class="head"><div>
   <div class="title">{title}</div>
-  <div class="sub">one line per ticker · biggest strike shown · count = unusual contracts today</div>
+  <div class="sub">today so far · one line per ticker · biggest strike shown · # times = unusual contracts today</div>
 </div><div class="stamp">{stamp}</div></div>
 <table><thead><tr>
   <th class="l">#</th><th class="l">Symbol</th><th>Strike</th><th>Exp</th>
   <th>{side} vol</th><th>Open int</th><th>Vol/OI</th><th># times</th><th>Avg strike</th><th>Premium</th>
 </tr></thead><tbody>{''.join(body)}</tbody></table>
-<div class="foot">CBOE delayed quotes · unusual = volume ≥ open interest · premium = Σ last × volume × 100</div>
+<div class="foot">all figures are TODAY's session-to-date (CBOE resets daily) · unusual = volume ≥ open interest · premium = Σ last × volume × 100 · ~15 min delayed</div>
 </div></body></html>"""
 
 
@@ -482,7 +482,7 @@ def main() -> int:
         shot = screenshot(cfg["chrome_bin"], html_path, png_path, cfg["card_width"], card_height(len(rows)))
         if not args.keep_html:
             html_path.unlink(missing_ok=True)
-        caption = f"{side.upper()}S · top {len(rows)} tickers · {clock}"
+        caption = f"{side.upper()}S · top {len(rows)} tickers · today so far · {clock}"
         print(f"{side.upper()}: " + ", ".join(f"{r['symbol']}({r['volume']:,}×{r['count']})" for r in rows[:6]))
         if args.dry_run or not token or not chat_id:
             continue
