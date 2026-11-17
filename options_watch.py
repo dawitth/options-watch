@@ -59,6 +59,8 @@ def load_cfg(path: Path) -> dict:
     cfg.setdefault("out", str(HERE / "out"))
     cfg.setdefault("symbols_file", str(HERE / "state" / "symbols.json"))
     cfg.setdefault("min_volume", 100)          # ignore dust rows
+    cfg.setdefault("min_vol_oi", 1.0)          # Barchart-style "unusual": volume >= open interest
+    cfg.setdefault("contracts", 15)            # rows on the contract card
     cfg.setdefault("session", {"open": "09:30", "close": "16:00"})
     return cfg
 
@@ -151,6 +153,7 @@ class Stats:
     put_strikes: dict = field(default_factory=dict)
     call_strikes: dict = field(default_factory=dict)
     expiries: set = field(default_factory=set)
+    contracts: list = field(default_factory=list)
 
     @property
     def pc_ratio(self) -> float:
@@ -203,6 +206,22 @@ def fetch_symbol(symbol: str, cfg: dict) -> Stats | None:
         volume = float(o.get("volume") or 0)
         oi = float(o.get("open_interest") or 0)
         last = float(o.get("last_trade_price") or 0) or ((float(o.get("bid") or 0) + float(o.get("ask") or 0)) / 2)
+        if volume >= cfg["min_volume"] and last:
+            ratio = (volume / oi) if oi else float("inf")
+            if ratio >= cfg["min_vol_oi"]:
+                st.contracts.append({
+                    "symbol": symbol,
+                    "side": "Put" if side == "P" else "Call",
+                    "expiry": expiry,
+                    "strike": strike,
+                    "volume": int(volume),
+                    "oi": int(oi),
+                    "ratio": ratio,
+                    "last": last,
+                    "premium": volume * last * 100,
+                    "iv": float(o.get("iv") or 0),
+                    "delta": float(o.get("delta") or 0),
+                })
         if side == "P":
             st.put_oi += int(oi)
             if volume < cfg["min_volume"]:
@@ -281,6 +300,39 @@ def build_card(rows: list[Stats], side: str, cfg_filename: str, stamp: str) -> s
   <th>P/C</th><th>Avg premium</th><th>Nearest exp</th><th>Top strike</th>
 </tr></thead><tbody>{''.join(body)}</tbody></table>
 <div class="foot">{cfg_filename} · CBOE delayed quotes · volume-weighted premium</div>
+</div></body></html>"""
+
+
+def build_contract_card(rows: list[dict], stamp: str) -> str:
+    body = []
+    for i, ct in enumerate(rows, 1):
+        ratio = "∞" if ct["ratio"] == float("inf") else f"{ct['ratio']:.1f}"
+        side_cls = "put" if ct["side"] == "Put" else "call"
+        body.append(
+            f'<tr><td class="rank l">{i}</td>'
+            f'<td class="sym l">{ct["symbol"]}</td>'
+            f'<td class="{side_cls}">{ct["side"]}</td>'
+            f'<td>{ct["expiry"]:%b %d}</td>'
+            f'<td>{ct["strike"]:g}</td>'
+            f'<td class="{side_cls}">{ct["volume"]:,}</td>'
+            f'<td>{ct["oi"]:,}</td>'
+            f'<td class="pcr">{ratio}</td>'
+            f'<td>${ct["last"]:,.2f}</td>'
+            f'<td>{money(ct["premium"])}</td></tr>'
+        )
+    if not body:
+        body.append('<tr><td colspan="10" style="text-align:center;color:#8ba0b6;padding:30px">No unusual contracts this run</td></tr>')
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>{CARD_CSS}</style></head>
+<body><div class="wrap">
+<div class="head"><div>
+  <div class="title">Unusual option contracts</div>
+  <div class="sub">top {len(rows)} · volume ≥ open interest · ranked by volume</div>
+</div><div class="stamp">{stamp}</div></div>
+<table><thead><tr>
+  <th class="l">#</th><th class="l">Symbol</th><th>Type</th><th>Exp</th><th>Strike</th>
+  <th>Volume</th><th>Open int</th><th>Vol/OI</th><th>Last</th><th>Premium</th>
+</tr></thead><tbody>{''.join(body)}</tbody></table>
+<div class="foot">CBOE delayed quotes · premium = last × volume × 100 · vol/OI = volume ÷ open interest</div>
 </div></body></html>"""
 
 
@@ -387,7 +439,31 @@ def main() -> int:
                        "~/.openclaw/secrets/telegram-items.env")
     chat_id = cfg["telegram_chat_id"]
 
+    all_contracts = [ct for st in stats for ct in st.contracts]
+    all_contracts.sort(key=lambda ct: (ct["volume"], ct["premium"]), reverse=True)
+    contract_rows = all_contracts[: cfg["contracts"]]
+
     results = []
+    # contract card first: closest to Barchart's own unusual-activity table
+    html_path = out / "options-contracts.html"
+    png_path = out / "options-contracts.png"
+    html_path.write_text(build_contract_card(contract_rows, stamp), encoding="utf-8")
+    shot = screenshot(cfg["chrome_bin"], html_path, png_path, cfg["card_width"], card_height(len(contract_rows)))
+    if not args.keep_html:
+        html_path.unlink(missing_ok=True)
+    caption = f"UNUSUAL CONTRACTS · top {len(contract_rows)} · vol ≥ OI · {clock}"
+    print("CONTRACTS: " + ", ".join(f"{c['symbol']}{c['side'][0]}{c['strike']:g}({c['volume']:,})" for c in contract_rows[:6]))
+    if not args.dry_run and token and chat_id:
+        sent = send_photo(token, chat_id, png_path, caption) if shot else False
+        lines = [caption]
+        for i, ct in enumerate(contract_rows, 1):
+            ratio = "inf" if ct["ratio"] == float("inf") else f"{ct['ratio']:.1f}"
+            lines.append(
+                f"{i}. {ct['symbol']} {ct['side']} {ct['expiry']:%b %d} {ct['strike']:g} — "
+                f"vol {ct['volume']:,} · OI {ct['oi']:,} · {ratio}x · last ${ct['last']:.2f} · prem {money(ct['premium'])}"
+            )
+        results.append(send_text(token, chat_id, "\n".join(lines)) and sent)
+
     for side, rows in (("put", put_rows), ("call", call_rows)):
         html_path = out / f"options-{side}.html"
         png_path = out / f"options-{side}.png"

@@ -8,6 +8,15 @@ headless Chrome), so this reads **CBOE delayed option quotes** instead — one r
 symbol returns every expiry with real volume, open interest, IV and last price. Free,
 no signup, no API key.
 
+## Cards per run
+
+1. **Unusual option contracts** — the closest analogue to Barchart's own table:
+   every contract with `volume >= open interest`, ranked by volume, showing symbol,
+   Call/Put, expiry, strike, volume, open interest, **Vol/OI**, last price and
+   **premium** (last × volume × 100).
+2. **Unusual PUT activity** — top 10 symbols by total put volume.
+3. **Unusual CALL activity** — top 10 symbols by total call volume.
+
 ## What each row shows
 
 | column | meaning |
@@ -43,7 +52,8 @@ python3 options_watch.py --symbols 20         # smaller universe (faster, less b
 ```
 
 Telegram token: `./telegram.env`, else `~/.openclaw/secrets/telegram-options.env`,
-else falls back to the items bot token.
+else falls back to the items bot token. The options stream uses its own bot
+(`@St09_bot`) so it stays separate from the classifieds feed.
 
 ## Notes
 

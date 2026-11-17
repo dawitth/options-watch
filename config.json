@@ -3,7 +3,7 @@
   "top": 10,
   "card_width": 1200,
   "chrome_bin": "/opt/cl-watch/chrome-headless-shell",
-  "telegram_chat_id": "",
+  "telegram_chat_id": "8850229785",
   "min_volume": 250,
   "session": {
     "open": "09:30",
@@ -98,5 +98,7 @@
     "RIOT",
     "CLSK",
     "HUT"
-  ]
+  ],
+  "min_vol_oi": 1.0,
+  "contracts": 15
 }
